@@ -17,15 +17,18 @@ echo ""
 echo -e "  ${YELLOW}[1]${NC} ERR_MODULE_NOT_FOUND / npm ENOTEMPTY"
 echo -e "        (ติดตั้ง node_modules ใหม่)"
 echo ""
-echo -e "  ${YELLOW}[2]${NC} npm มีปัญหา / npm path not found"
-echo -e "        (npm ใช้งานไม่ได้ หรือขึ้น command not found)"
+echo -e "  ${YELLOW}[2]${NC} Node.js / npm มีปัญหา"
+echo -e "        (libcrypto.so หาย, npm path not found, command not found)"
 echo ""
 echo -e "  ${YELLOW}[3]${NC} Error webpack compilation error"
 echo -e "        (ไฟล์แคชพัง, Cannot read properties of undefined)"
 echo ""
 echo -e "  ${YELLOW}[0]${NC} ออก"
 echo ""
-read -p "  เลือก (0/1/2/3): " CHOICE < /dev/tty
+if ! read -r -p "  เลือก (0/1/2/3): " CHOICE < /dev/tty; then
+    echo -e "${RED}❌ ต้องเปิดใช้งานสคริปต์จาก Terminal${NC}"
+    exit 1
+fi
 echo ""
 
 # ─────────────────────────────────────────────
@@ -42,9 +45,21 @@ goto_sillytavern() {
     echo ""
 }
 
+check_node() {
+    NODE_VERSION=$(node -v 2>/dev/null) && [ -n "$NODE_VERSION" ]
+}
+
 check_npm() {
-    NPM_VERSION=$(npm -v 2>/dev/null)
-    [ $? -eq 0 ] && [ -n "$NPM_VERSION" ]
+    NPM_VERSION=$(npm -v 2>/dev/null) && [ -n "$NPM_VERSION" ]
+}
+
+package_installed() {
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+}
+
+# Keep package prompts attached to the terminal, including curl | bash.
+pm_run() {
+    "$@" < /dev/tty
 }
 
 check_node_modules() {
@@ -57,19 +72,29 @@ check_node_modules() {
 # ─────────────────────────────────────────────
 
 run_diagnosis() {
-    echo -e "${CYAN}${BOLD}--- ตรวจสอบ npm และ node_modules ---${NC}"
+    echo -e "${CYAN}${BOLD}--- ตรวจสอบ Node.js, npm และ node_modules ---${NC}"
     echo ""
 
     NEED_FIX_NPM=0
     NEED_FIX_MODULES=0
 
-    # ── npm ──
-    echo -e "${YELLOW}[•] ตรวจสอบ npm...${NC}"
-    if check_npm; then
-        echo -e "${GREEN}  ✅ npm $NPM_VERSION — พร้อมใช้งาน${NC}"
+    # ตรวจ Node.js ก่อน เพราะ npm ต้องใช้ Node.js
+    echo -e "${YELLOW}[•] ตรวจสอบ Node.js...${NC}"
+    if check_node; then
+        echo -e "${GREEN}  ✅ Node.js $NODE_VERSION — พร้อมใช้งาน${NC}"
+        echo -e "${YELLOW}[•] ตรวจสอบ npm...${NC}"
+        if check_npm; then
+            echo -e "${GREEN}  ✅ npm $NPM_VERSION — พร้อมใช้งาน${NC}"
+        else
+            NEED_FIX_NPM=1
+            echo -e "${RED}  ❌ npm: ใช้งานไม่ได้ [ต้องแก้]${NC}"
+            npm -v 2>&1 || :
+        fi
     else
         NEED_FIX_NPM=1
-        echo -e "${RED}  ❌ npm: ใช้งานไม่ได้  [ต้องแก้]${NC}"
+        echo -e "${RED}  ❌ Node.js: ใช้งานไม่ได้ [ต้องแก้ก่อน npm]${NC}"
+        node -v 2>&1 || :
+        echo -e "${YELLOW}  → ข้ามการตรวจ npm จนกว่า Node.js จะทำงานได้${NC}"
     fi
     echo ""
 
@@ -90,16 +115,16 @@ run_diagnosis() {
     echo -e "${CYAN}${BOLD}--- สรุปแผนการแก้ไข ---${NC}"
     echo ""
     if [ $NEED_FIX_NPM -eq 0 ] && [ $NEED_FIX_MODULES -eq 0 ]; then
-        echo -e "${GREEN}  ✅ ผ่านการตรวจ npm และโฟลเดอร์เบื้องต้น${NC}"
+        echo -e "${GREEN}  ✅ ผ่านการตรวจ Node.js, npm และโฟลเดอร์เบื้องต้น${NC}"
         echo ""
         return 0
     fi
 
     STEP=1
-    [ $NEED_FIX_NPM -eq 1 ]     && echo -e "  ${YELLOW}ขั้นที่ $((STEP++))${NC} — แก้ npm (ติดตั้งใหม่ผ่าน yarn)"
+    [ $NEED_FIX_NPM -eq 1 ]     && echo -e "  ${YELLOW}ขั้นที่ $((STEP++))${NC} — แก้ Node.js / OpenSSL / npm ตามผลตรวจ"
     [ $NEED_FIX_MODULES -eq 1 ] && echo -e "  ${YELLOW}ขั้นที่ $((STEP++))${NC} — แก้ node_modules (ลบแล้วติดตั้งใหม่)"
     echo ""
-    echo -e "${CYAN}  → จะดำเนินการทั้งหมดโดยอัตโนมัติ${NC}"
+    echo -e "${CYAN}  → จะดำเนินการตามแผน โดยขออนุญาตก่อนอัปเดตระบบ${NC}"
     echo ""
     echo -e "${CYAN}──────────────────────────────────────────${NC}"
     echo ""
@@ -110,31 +135,110 @@ run_diagnosis() {
 # ─────────────────────────────────────────────
 
 fix_npm() {
-    echo -e "${CYAN}${BOLD}[แก้ไข] npm${NC}"
+    local answer
+    echo -e "${CYAN}${BOLD}[แก้ไข] Node.js / OpenSSL / npm${NC}"
     echo ""
 
-    echo -e "${YELLOW}[•] ติดตั้ง yarn...${NC}"
-    pkg install yarn -y
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}❌ ติดตั้ง yarn ไม่สำเร็จ — แคปหน้าจอส่งให้ทีมช่วยเหลือ${NC}"
-        exit 1
-    fi
-    echo -e "${GREEN}✅ ติดตั้ง yarn สำเร็จ${NC}"
-    echo ""
-
-    echo -e "${YELLOW}[•] ใช้ yarn ติดตั้ง npm...${NC}"
-    yarn global add npm
-    if [ $? -ne 0 ]; then
-        echo -e "${RED}❌ yarn global add npm ไม่สำเร็จ — แคปหน้าจอส่งให้ทีมช่วยเหลือ${NC}"
-        exit 1
+    if ! command -v pkg >/dev/null 2>&1 ||
+       ! command -v apt >/dev/null 2>&1 ||
+       ! command -v dpkg-query >/dev/null 2>&1; then
+        echo -e "${RED}❌ ต้องใช้ Termux ที่จัดการแพ็กเกจด้วย APT${NC}"
+        return 1
     fi
 
-    echo -e "${YELLOW}[•] ตรวจสอบ npm อีกครั้ง...${NC}"
+    echo -e "${YELLOW}[1/4] อัปเดตแพ็กเกจทั้งหมดและ OpenSSL${NC}"
+    echo "  การอัปเดตทั้งระบบอาจใช้พื้นที่และอินเทอร์เน็ตเพิ่มเติม"
+    if ! read -r -p "  ดำเนินการต่อหรือไม่? (y/N): " answer < /dev/tty; then
+        return 1
+    fi
+    case "$answer" in
+        y|Y|yes|YES) ;;
+        *) echo "ยกเลิกการซ่อม"; return 1 ;;
+    esac
+
+    if ! pm_run pkg update -y ||
+       ! pm_run pkg upgrade -y ||
+       ! pm_run pkg install openssl -y; then
+        echo -e "${RED}❌ อัปเดตแพ็กเกจหรือ OpenSSL ไม่สำเร็จ — แคปหน้าจอส่งให้ทีมช่วยเหลือ${NC}"
+        return 1
+    fi
+    hash -r
+    if ! openssl version; then
+        echo -e "${RED}❌ OpenSSL ยังใช้งานไม่ได้ — หยุดการซ่อม${NC}"
+        return 1
+    fi
+
+    echo -e "${YELLOW}[2/4] ตรวจสอบ Node.js หลังอัปเดต...${NC}"
+    if ! check_node; then
+        node -v 2>&1 || :
+        if package_installed nodejs-lts; then
+            echo "  ติดตั้ง Node.js LTS ที่มีอยู่ใหม่"
+            if ! pm_run apt install --reinstall nodejs-lts -y; then
+                echo -e "${RED}❌ ติดตั้ง Node.js LTS ใหม่ไม่สำเร็จ${NC}"
+                return 1
+            fi
+        else
+            echo "  Node.js ยังใช้งานไม่ได้ จะลองติดตั้ง Node.js LTS"
+            if package_installed nodejs || package_installed nodejs-current; then
+                echo "  APT อาจถอน Node.js Current เพื่อเปลี่ยนเป็น LTS"
+            fi
+            if ! read -r -p "  ติดตั้ง Node.js LTS หรือไม่? (y/N): " answer < /dev/tty; then
+                return 1
+            fi
+            case "$answer" in
+                y|Y|yes|YES)
+                    if ! pm_run pkg install nodejs-lts -y; then
+                        echo -e "${RED}❌ ติดตั้ง Node.js LTS ไม่สำเร็จ — ตรวจสอบข้อความจาก APT${NC}"
+                        return 1
+                    fi
+                    ;;
+                *) echo "ยกเลิกการซ่อม Node.js"; return 1 ;;
+            esac
+        fi
+        hash -r
+    fi
+
+    if ! check_node; then
+        node -v 2>&1 || :
+        echo -e "${RED}❌ Node.js ยังใช้งานไม่ได้ — แคปหน้าจอส่งให้ทีมช่วยเหลือ${NC}"
+        return 1
+    fi
+    echo -e "${GREEN}✅ Node.js $NODE_VERSION — พร้อมใช้งาน${NC}"
+
+    echo -e "${YELLOW}[3/4] ตรวจสอบ npm...${NC}"
     if ! check_npm; then
-        echo -e "${RED}❌ ยังไม่พบ npm — แคปหน้าจอส่งให้ทีมช่วยเหลือ${NC}"
-        exit 1
+        npm -v 2>&1 || :
+        if package_installed npm; then
+            if ! pm_run apt install --reinstall npm -y; then
+                echo -e "${RED}❌ ติดตั้ง npm ใหม่ไม่สำเร็จ${NC}"
+                return 1
+            fi
+        else
+            if ! pm_run pkg install npm -y; then
+                echo -e "${RED}❌ ติดตั้ง npm จาก Termux ไม่สำเร็จ — ตรวจสอบ Repository${NC}"
+                return 1
+            fi
+        fi
+        hash -r
+
+        # Prefer the packaged npm for this script if a broken PATH entry shadows it.
+        if ! check_npm && [ -n "${PREFIX:-}" ] &&
+           [ -x "$PREFIX/bin/npm" ] && "$PREFIX/bin/npm" -v >/dev/null 2>&1; then
+            export PATH="$PREFIX/bin:$PATH"
+            hash -r
+            echo "  ใช้ npm จาก Termux สำหรับการรันครั้งนี้ (ไม่แก้ไฟล์ตั้งค่า PATH)"
+        fi
     fi
-    echo -e "${GREEN}✅ npm $NPM_VERSION — พร้อมใช้งาน${NC}"
+
+    echo -e "${YELLOW}[4/4] ตรวจสอบผลการซ่อม...${NC}"
+    if ! check_node || ! check_npm; then
+        node -v 2>&1 || :
+        npm -v 2>&1 || :
+        echo -e "${RED}❌ Node.js หรือ npm ยังใช้งานไม่ได้ — หยุดก่อนติดตั้ง dependencies${NC}"
+        type -a node npm 2>/dev/null || :
+        return 1
+    fi
+    echo -e "${GREEN}✅ Node.js $NODE_VERSION / npm $NPM_VERSION — พร้อมใช้งาน${NC}"
     echo ""
 }
 
@@ -173,7 +277,10 @@ fix_webpack() {
     echo ""
 
     echo -e "${YELLOW}[•] ลบโฟลเดอร์แคชของ Webpack...${NC}"
-    rm -rf ~/SillyTavern/data/_webpack
+    if ! rm -rf -- ~/SillyTavern/data/_webpack; then
+        echo -e "${RED}❌ ลบแคช Webpack ไม่สำเร็จ${NC}"
+        return 1
+    fi
     echo -e "${GREEN}✅ ลบแคชเรียบร้อย ระบบจะสร้างใหม่เมื่อรันเซิร์ฟเวอร์${NC}"
     echo ""
 }
@@ -188,7 +295,7 @@ run_fix() {
 
     # แก้ npm ก่อนเสมอ (ถ้าจำเป็น)
     if [ $NEED_FIX_NPM -eq 1 ]; then
-        fix_npm
+        fix_npm || exit 1
     fi
 
     # แก้ node_modules ถัดไป (ถ้าจำเป็น)
@@ -209,7 +316,7 @@ case "$CHOICE" in
     1|2) run_fix ;;
     3)
         goto_sillytavern
-        fix_webpack
+        fix_webpack || exit 1
         echo -e "${GREEN}${BOLD}✅ แก้ไขปัญหา Webpack เรียบร้อยแล้ว — กำลังรัน SillyTavern...${NC}"
         echo ""
         bash ./start.sh
